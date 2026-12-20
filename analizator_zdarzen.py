@@ -171,13 +171,15 @@ function Pobierz($dziennik, $filtr, $ile, $szukaj) {
       try { $m = "$($e.Message)" } catch {}
       if (-not $m) { $m = @($e.Properties | ForEach-Object { "$($_.Value)" }) -join ' ' }
     }
-    if ($szukaj -and "$m $($e.ProviderName) $($e.Id)".IndexOf($fraza, [StringComparison]::OrdinalIgnoreCase) -lt 0) { continue }
+    # trafienie frazy liczone na calym komunikacie, przed jego skroceniem
+    $tr = [bool]($fraza -and "$m $($e.ProviderName) $($e.Id)".IndexOf($fraza, [StringComparison]::OrdinalIgnoreCase) -ge 0)
+    if ($szukaj -and -not $tr) { continue }
     if ($m.Length -gt 500) { $m = $m.Substring(0, 500) }
     $pola = $null
     if ($zPolami -contains $e.Id) { $pola = Pola $e }
     $widziane[$klucz] = 1
     $lista.Add([ordered]@{ d = $dziennik; p = $e.ProviderName; id = $e.Id; lv = [int]$e.Level
-      t = $e.TimeCreated.ToString('s'); m = $m; x = $pola })
+      t = $e.TimeCreated.ToString('s'); m = $m; x = $pola; tr = $tr })
   }
 }
 foreach ($dz in 'System','Application') {
@@ -331,7 +333,7 @@ def analizuj(f, prog=PROG_PROB, minuty=PROG_MINUT, fraza=""):
     for z in lista(f.get("zdarzenia")):
         x = z.get("x") or {}
         opis = szczegoly(z)
-        if fraza and fraza not in " ".join(
+        if fraza and not z.get("tr") and fraza not in " ".join(
                 [opis, z.get("m") or "", z.get("p") or "", str(z.get("id"))] + [str(v) for v in x.values()]).lower():
             continue
         ocena, kat, co, spr = regula(z)
@@ -695,6 +697,8 @@ def selftest():
     # fraza: po komunikacie, polach i ID
     assert [x["zrodlo"] for x in analizuj(fakty, fraza="NOWSZY")["grupy"]] == ["disk"]
     assert any(x["id"] == 7045 for x in analizuj(fakty, fraza="x.exe")["grupy"])
+    daleko = dict(zd("System", "Cos", 9, 2, 1, "poczatek"), tr=True)  # fraza w ucietej czesci komunikatu
+    assert analizuj({"zdarzenia": [daleko]}, fraza="koniec")["grupy"]
     assert czytelny_powod("0xc0000234", "0x0") == "konto zablokowane" and czytelny_powod("", None) == "nieznany"
     # brak admina: czytelny komunikat; 1 element i null z ConvertTo-Json
     w1 = analizuj({"zdarzenia": ev[-1], "bledy": {"Security": "unauthorized"}, "admin": False, "obciete": "limit"})

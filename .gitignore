@@ -1,0 +1,11 @@
+__pycache__/
+*.pyc
+CLAUDE.md
+
+# raporty i pliki z dziennikow - nigdy na GitHub
+INPUT/*
+!INPUT/.gitkeep
+OUTPUT/*
+!OUTPUT/.gitkeep
+pliki testowe/
+*.evtx

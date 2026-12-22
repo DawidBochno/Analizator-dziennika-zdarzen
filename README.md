@@ -27,7 +27,7 @@ administrator**.
 | Obszar | Zdarzenia |
 |--------|-----------|
 | Logowania (dziennik Zabezpieczeń) | 4625 nieudane logowanie (konto, adres IP lub stacja, typ logowania, powód po polsku), **serie prób** (zgadywanie hasła), 4740 blokada konta |
-| Konta i grupy | 4723/4724 zmiana i reset hasła, 4728/4732/4756 dodanie do grupy (grupy administratorów: KRYTYCZNE) |
+| Konta i grupy | 4720/4726 utworzenie i usunięcie konta, 4723/4724 zmiana i reset hasła, 4728/4732/4756 dodanie do grupy (grupy administratorów: KRYTYCZNE) |
 | Ślady włamania | 1102/104 wyczyszczenie dziennika, 7045/4697 nowa usługa, 4698 nowe zadanie harmonogramu |
 | Dyski i system | disk 7/11/15/51/153, NTFS 55/98/137, stornvme/storahci, volmgr, Kernel-Power 41, EventLog 6008, BugCheck 1001, WHEA, 2013 (mało miejsca) |
 | Programy i usługi | Application Error 1000, zawieszenie 1002, .NET Runtime, usługi 7000/7001/7023/7031/7034 |
@@ -44,10 +44,11 @@ Częsty, niegroźny „szum” DCOM (10010, 10016) ma ocenę INFO.
 - **Szukaj frazy** – pokazuje tylko zdarzenia zawierające frazę (komunikat,
   źródło, ID, nazwa konta, adres). Przeszukiwane są wtedy także zdarzenia
   informacyjne z dzienników System i Aplikacja.
-- **Tylko krytyczne** (domyślnie włączone) – w oknie i raporcie HTML ukrywa INFO.
+- **Ukryj INFO** (domyślnie włączone) – w oknie i raporcie HTML zostają KRYTYCZNE i WAŻNE.
 - **Także raport HTML** – obok XLSX powstaje strona do wydruku.
 
-**Dwuklik** na wierszu pokazuje szczegóły i to, co sprawdzić.
+**Kliknięcie wiersza** pokazuje pod tabelą szczegóły i to, co sprawdzić (tekst można skopiować).
+**Enter** uruchamia analizę.
 
 ## Raport
 

@@ -18,6 +18,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 import threading
 
 if getattr(sys, "frozen", False):
@@ -228,10 +229,13 @@ def zbierz(dni=DNI, fraza=""):
     naglowek = "$dni=%d; $limit=%d; $limitFrazy=%d; $maxSek=%d; $fraza64='%s'\n" % (
         int(dni), LIMIT, LIMIT_FRAZY, LIMIT_SEKUND, f64)
     kod = base64.b64encode((naglowek + SKRYPT_PS).encode("utf-16-le")).decode()
-    r = subprocess.run(
-        ["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
-         "-EncodedCommand", kod],
-        capture_output=True, timeout=LIMIT_SEKUND + 180, creationflags=0x08000000)  # CREATE_NO_WINDOW
+    try:
+        r = subprocess.run(
+            ["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+             "-EncodedCommand", kod],
+            capture_output=True, timeout=LIMIT_SEKUND + 180, creationflags=0x08000000)  # CREATE_NO_WINDOW
+    except subprocess.TimeoutExpired:
+        raise RuntimeError("Odczyt dziennikow trwal za dlugo - zmniejsz liczbe dni i sprobuj ponownie.") from None
     wyjscie = r.stdout.decode("utf-8", "replace").lstrip("\ufeff").strip()
     ostatnia = wyjscie.splitlines()[-1] if wyjscie else ""
     if not ostatnia.startswith("{"):
@@ -306,13 +310,14 @@ def serie(proby, prog, minuty):
     albo z tego samego adresu. proby = [(czas, konto, adres)]."""
     okno = datetime.timedelta(minutes=minuty)
     grupy = {}
-    for t, konto, adres in proby:
+    for nr, (t, konto, adres) in enumerate(proby):
         if konto:
-            grupy.setdefault(("konto", konto.lower()), []).append((t, konto, adres))
+            grupy.setdefault(("konto", konto.lower()), []).append((t, konto, adres, nr))
         if adres not in ("", "-", "127.0.0.1", "::1"):
-            grupy.setdefault(("adres", adres.lower()), []).append((t, konto, adres))
-    wynik = []
-    for (rodzaj, _), ev in grupy.items():
+            grupy.setdefault(("adres", adres.lower()), []).append((t, konto, adres, nr))
+    wynik, pokazane = [], set()
+    # najpierw konta: seria adresu z dokladnie tymi samymi probami to to samo zdarzenie
+    for (rodzaj, _), ev in sorted(grupy.items(), key=lambda g: g[0][0] != "konto"):
         ev.sort(key=lambda e: e[0])
         start, w_serii = 0, set()
         for koniec in range(len(ev)):
@@ -327,6 +332,10 @@ def serie(proby, prog, minuty):
             else:
                 czesci.append([ev[i]])
         for c in czesci:
+            proby_serii = frozenset(e[3] for e in c)
+            if proby_serii in pokazane:
+                continue
+            pokazane.add(proby_serii)
             wynik.append({"rodzaj": rodzaj, "kto": c[0][1] if rodzaj == "konto" else c[0][2],
                           "liczba": len(c), "od": c[0][0], "do": c[-1][0],
                           "konta": sorted({e[1] for e in c if e[1]}),
@@ -507,6 +516,12 @@ def zapisz_html(wynik, info, sciezka):
 def run(out_dir, log, dni=DNI, prog=PROG_PROB, minuty=PROG_MINUT, fraza="", tylko_krytyczne=True,
         z_html=False, zrodlo=None, teraz=None):
     """Odczyt, ocena, raport. Zwraca (wynik, plik_xlsx, plik_html albo None)."""
+    try:
+        os.makedirs(out_dir, exist_ok=True)
+        with tempfile.TemporaryFile(dir=out_dir):
+            pass
+    except OSError as e:
+        raise RuntimeError("Nie mozna zapisywac w folderze raportow '%s': %s" % (out_dir, e.strerror)) from None
     log("Czytanie dziennikow z ostatnich %d dni ..." % dni)
     f = (zrodlo or zbierz)(dni, fraza.strip())
     teraz = teraz or datetime.datetime.now()
@@ -518,7 +533,6 @@ def run(out_dir, log, dni=DNI, prog=PROG_PROB, minuty=PROG_MINUT, fraza="", tylk
     ile = {o: sum(1 for g in wynik["grupy"] if g["ocena"] == o) for o in RANGA}
     log("Zdarzen: %d, grupy: %d krytyczne, %d wazne, %d info; serie logowan: %d" % (
         len(lista(f.get("zdarzenia"))), ile[K], ile[W], ile[I], len(wynik["serie"])))
-    os.makedirs(out_dir, exist_ok=True)
     komputer = f.get("komputer") or "komputer"
     baza = os.path.join(out_dir, "zdarzenia_%s_%s" % (komputer, teraz.strftime("%Y-%m-%d_%H%M%S")))
     info = dict(komputer=komputer, dni=dni, teraz=teraz, fraza=fraza.strip(), tylko_krytyczne=tylko_krytyczne)
@@ -730,7 +744,6 @@ def gui():
 
 
 def selftest():
-    import tempfile
     import openpyxl
 
     teraz = datetime.datetime(2026, 12, 20, 12, 0)
@@ -773,10 +786,11 @@ def selftest():
     assert ("Cos", 5, W) in g and ("Cos", 6, I) in g and ("Application Error", 1000, W) in g
     assert (sa, 4728, K) in g and (sa, 4732, W) in g and ("Microsoft-Windows-Eventlog", 1102, K) in g
     assert g[(sa, 4720, W)]["przyklad"] == "konto nowy, wykonał: admin"
-    assert krotkie(sa) == "Security-Auditing" and "Serie logowań: 2" in podsumowanie(w)
+    assert krotkie(sa) == "Security-Auditing" and "Serie logowań: 1" in podsumowanie(w)
     assert g[("Service Control Manager", 7045, W)]["przyklad"] == "usługa X: C:\\x.exe"
-    assert {(x["rodzaj"], x["kto"], x["liczba"]) for x in w["serie"]} == {
-        ("konto", "jkowalska", 6), ("adres", "10.0.0.9", 6)}
+    # te same proby na koncie i z adresu = jedna seria
+    assert [(x["rodzaj"], x["kto"], x["liczba"], x["adresy"]) for x in w["serie"]] == [
+        ("konto", "jkowalska", 6, ["10.0.0.9"])]
     assert [x for x in w["logowania"] if x[0] == "jkowalska"][0][1:5] == [
         "10.0.0.9", "Pulpit zdalny (RDP)", "błędne hasło", 6]
     assert RANGA[w["grupy"][0]["ocena"]] == 0 and len(widoczne(w, False)) > len(widoczne(w, True))
@@ -829,9 +843,169 @@ def selftest():
             if z["id"] == 7045:
                 assert z["x"].get("ServiceName"), z
 
+    selftest_brzegi()
+    selftest_okno()
     import aktualizacja
     aktualizacja.selftest()
     print("selftest OK")
+
+
+def selftest_brzegi():
+    import openpyxl
+
+    t0 = datetime.datetime(2026, 12, 31, 23, 59)  # serie przechodza przez polnoc i nowy rok
+    sek = lambda n: t0 + datetime.timedelta(seconds=n)
+    # progi: dokladnie prog i prog-1, dokladnie okno i okno + 1 s
+    assert serie([(sek(i), "a", "-") for i in range(5)], 5, 10)[0]["liczba"] == 5
+    assert not serie([(sek(i), "a", "-") for i in range(4)], 5, 10)
+    assert serie([(sek(i * 150), "a", "-") for i in range(5)], 5, 10)[0]["do"].year == 2027
+    assert not serie([(sek(i * 150 + (i == 4)), "a", "-") for i in range(5)], 5, 10)
+    # jeden adres na wiele kont / jedno konto z wielu adresow / rozne zbiory prob = obie serie
+    assert [x["rodzaj"] for x in serie([(sek(i), "u%d" % i, "h") for i in range(5)], 5, 10)] == ["adres"]
+    assert [x["rodzaj"] for x in serie([(sek(i), "a", "h%d" % i) for i in range(5)], 5, 10)] == ["konto"]
+    mieszane = [(sek(i), "a", "h") for i in range(5)] + [(sek(9), "b", "h")]
+    assert sorted((x["rodzaj"], x["liczba"]) for x in serie(mieszane, 5, 10)) == [("adres", 6), ("konto", 5)]
+
+    # brakujace i dziwne pola
+    t = t0.isoformat()
+    dziwne = [{"t": t}, {"t": t, "p": None, "id": None, "lv": None, "m": None, "x": None, "d": None},
+              {"t": t, "p": "Microsoft-Windows-Security-Auditing", "id": 4625},
+              {"t": t, "p": "Microsoft-Windows-Security-Auditing", "id": 4625,
+               "x": {"TargetUserName": None, "IpAddress": None, "LogonType": "99", "Status": "xyz"}},
+              {"t": t, "p": "Microsoft-Windows-Security-Auditing", "id": 4728, "x": {}},
+              {"t": t, "p": "=cmd|' /C calc'!A0", "id": 1, "lv": 2, "m": "=1+1 zażółć <script> \x00\ud800"}]
+
+    tmp = tempfile.mkdtemp()
+    cicho = lambda m: None
+    for nazwa, fakty in (("pusty", {}), ("dziwne", {"zdarzenia": dziwne, "komputer": "PC-ŁÓDŹ"})):
+        _, xlsx, strona = run(os.path.join(tmp, nazwa), cicho, fraza="", tylko_krytyczne=False, z_html=True,
+                              zrodlo=lambda d, f: fakty)
+        wb = openpyxl.load_workbook(xlsx)
+        assert not [c for ws in wb for r in ws.iter_rows() for c in r if c.data_type == "f"]
+        tresc = open(strona, encoding="utf-8").read()
+        assert "<script>" not in tresc
+        assert ("Brak zdarzeń" in tresc) == (nazwa == "pusty")
+    assert any("zażółć" in str(c.value) for r in wb["Wszystkie zgrupowane"].iter_rows() for c in r)
+    # fraza zaczynajaca sie od "=" tez nie staje sie formula
+    _, xlsx, _ = run(tmp, cicho, fraza="=1+1", zrodlo=lambda d, f: {"zdarzenia": dziwne})
+    assert not [c for ws in openpyxl.load_workbook(xlsx) for r in ws.iter_rows() for c in r if c.data_type == "f"]
+
+    # bardzo duzo zdarzen i obciety wynik
+    duzo = [{"t": sek(i % 600).isoformat(), "d": "Security", "p": "Microsoft-Windows-Security-Auditing",
+             "id": 4625, "x": {"TargetUserName": "u%d" % (i % 50), "IpAddress": "10.0.0.1"}} for i in range(20000)]
+    start = datetime.datetime.now()
+    linie = []
+    w, xlsx, strona = run(tmp, linie.append, z_html=True, teraz=t0 + datetime.timedelta(days=1),
+                          zrodlo=lambda d, f: {"zdarzenia": duzo, "obciete": ["limit testowy"]})
+    assert (datetime.datetime.now() - start).total_seconds() < 120
+    assert max(x["liczba"] for x in w["serie"]) == 20000 and any("niepelny" in m for m in linie)
+    assert "limit testowy" in open(strona, encoding="utf-8").read()
+    assert any(r[2] == "limit testowy" for r in openpyxl.load_workbook(xlsx)["Podsumowanie"].iter_rows(values_only=True))
+
+    # folder, w ktorym nie da sie zapisac: blad od razu, bez czytania dziennikow
+    plik = os.path.join(tmp, "plik")
+    open(plik, "w").close()
+    for zly in (plik, ""):
+        try:
+            run(zly, cicho, zrodlo=lambda d, f: 1 / 0)
+        except RuntimeError as e:
+            assert "folderze raportow" in str(e)
+        else:
+            raise AssertionError("brak bledu dla %r" % zly)
+
+    # przekroczony czas PowerShella: krotki komunikat bez zakodowanego polecenia
+    prawdziwy = subprocess.run
+
+    def za_dlugo(cmd, **kw):
+        raise subprocess.TimeoutExpired(cmd, 1)
+
+    subprocess.run = za_dlugo
+    try:
+        zbierz(1)
+    except RuntimeError as e:
+        assert len(str(e)) < 200
+    finally:
+        subprocess.run = prawdziwy
+
+
+def selftest_okno():
+    """Prawdziwe okno na sztucznych danych: ponowne klikniecie w trakcie, Enter, blad, pusty wynik."""
+    import time
+    import tkinter as tk
+    import aktualizacja
+
+    wywolania, bledy = [], []
+    fakty = [{"zdarzenia": [{"t": "2026-12-01T10:00:00", "d": "System", "p": "disk", "id": 7, "lv": 2}]}]
+
+    def zrodlo(dni, fraza):
+        wywolania.append(dni)
+        time.sleep(0.3)
+        if not fakty[0]:
+            raise RuntimeError("test bledu")
+        return fakty[0]
+
+    def scenariusz(root):
+        def wszystkie(w):
+            yield w
+            for c in w.winfo_children():
+                yield from wszystkie(c)
+
+        k = list(wszystkie(root))
+        btn = next(w for w in k if w.winfo_class() == "TButton" and str(w.cget("text")) == "Analizuj")
+        tabela = next(w for w in k if w.winfo_class() == "Treeview")
+        wpisy = [w for w in k if w.winfo_class() == "TEntry"]
+        wpisy[0].delete(0, "end")
+        wpisy[0].insert(0, tempfile.mkdtemp())
+
+        def czekaj():
+            koniec = time.time() + 10
+            while str(btn.cget("state")) == "disabled" and time.time() < koniec:
+                yield
+            yield
+
+        def kroki():
+            btn.invoke()
+            btn.invoke()
+            root.event_generate("<Return>")  # w trakcie: nic nie uruchamia
+            yield from czekaj()
+            assert len(wywolania) == 1 and len(tabela.get_children()) == 1, wywolania
+            fakty[0] = {"zdarzenia": []}
+            btn.invoke()
+            yield from czekaj()
+            assert not tabela.get_children()
+            fakty[0] = None  # blad odczytu: przycisk wraca, stare wyniki znikaja
+            btn.invoke()
+            yield from czekaj()
+            assert str(btn.cget("state")) != "disabled" and not tabela.get_children()
+            wpisy[1].delete(0, "end")
+            wpisy[1].insert(0, "abc")  # zla liczba dni: bez odczytu
+            btn.invoke()
+            assert len(wywolania) == 3, wywolania
+
+        g = kroki()
+
+        def dalej():
+            try:
+                next(g)
+                root.after(50, dalej)
+            except StopIteration:
+                root.update()  # zalegle wpisy do logu przed zamknieciem
+                root.destroy()
+            except BaseException as e:
+                bledy.append(e)
+                root.destroy()
+
+        root.after(100, dalej)
+        tk.Misc.mainloop(root)
+
+    stare = globals()["zbierz"], tk.Tk.mainloop, aktualizacja.start, sys.argv
+    globals()["zbierz"], tk.Tk.mainloop = zrodlo, scenariusz
+    aktualizacja.start, sys.argv = lambda *a: None, sys.argv[:1]
+    try:
+        gui()
+    finally:
+        globals()["zbierz"], tk.Tk.mainloop, aktualizacja.start, sys.argv = stare
+    assert not bledy, bledy
 
 
 def bez_okna():

@@ -40,7 +40,7 @@ Częsty, niegroźny „szum” DCOM (10010, 10016) ma ocenę INFO.
 
 - **Ostatnie dni** – zakres analizy.
 - **Seria: prób / w minut** – seria to co najmniej tyle nieudanych logowań
-  w takim czasie na to samo konto albo z tego samego adresu (domyślnie 5 w 10 minut).
+  w takim czasie na to samo konto albo z tego samego adresu (domyślnie 5 w 10 minut). Gdy seria konta i seria adresu to te same próby, jest pokazana raz.
 - **Szukaj frazy** – pokazuje tylko zdarzenia zawierające frazę (komunikat,
   źródło, ID, nazwa konta, adres). Przeszukiwane są wtedy także zdarzenia
   informacyjne z dzienników System i Aplikacja.

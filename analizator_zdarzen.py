@@ -44,7 +44,7 @@ SCM = r"service control manager"
 
 # (dostawca (regex, caly), ID albo None = dowolne, ocena, kategoria, co sie stalo, co sprawdzic)
 REGULY = [
-    (SEC, {4625}, W, KONTA, "Nieudane logowanie",
+    (SEC, {4625, 4771}, W, KONTA, "Nieudane logowanie",
      "Czy to pomyłka użytkownika? Sprawdź konto, adres źródłowy i powód; powtarzające się próby blokuj."),
     (SEC, {4720}, W, KONTA, "Utworzono konto",
      "Potwierdź, że nowe konto było zamówione; nieznane konto wyłącz i sprawdź, kto je założył."),
@@ -124,6 +124,10 @@ POWODY = {  # Status / SubStatus zdarzenia 4625
     0xC0000133: "rozjechany zegar (czas)", 0xC000015B: "brak prawa do tego typu logowania",
     0xC000005E: "brak dostępnego serwera logowania", 0xC0000022: "odmowa dostępu",
 }
+KERBEROS = {  # Status zdarzenia 4771 (na DC: bledne haslo domenowe przez Kerberos)
+    0x6: "nie ma takiego konta", 0x12: "konto wyłączone, wygasłe lub zablokowane", 0x17: "hasło wygasło",
+    0x18: "błędne hasło", 0x25: "rozjechany zegar (czas)",
+}
 TYPY = {"2": "interaktywne (konsola)", "3": "sieciowe", "4": "zadanie wsadowe", "5": "usługa",
         "7": "odblokowanie ekranu", "8": "sieciowe z hasłem jawnym", "9": "nowe poświadczenia",
         "10": "Pulpit zdalny (RDP)", "11": "z pamięci podręcznej"}
@@ -142,7 +146,7 @@ $lista = New-Object System.Collections.Generic.List[object]
 $widziane = @{}
 $bledy = @{}
 $obciete = @{}
-$zPolami = 104,1102,4625,4697,4698,4720,4723,4724,4726,4728,4732,4740,4756,7045
+$zPolami = 104,1102,4625,4697,4698,4720,4723,4724,4726,4728,4732,4740,4756,4771,7045
 function Pola($e) {
   $h = @{}
   try {
@@ -205,7 +209,7 @@ catch {
 }
 if ($security) {
   Pobierz 'Security' @{ Id = 4740,1102,4697,4698,4720,4723,4724,4726,4728,4732,4756 } $limit
-  Pobierz 'Security' @{ Id = 4625 } $limit
+  Pobierz 'Security' @{ Id = 4625,4771 } $limit
 }
 if ($fraza) {
   foreach ($dz in 'System','Application') { Pobierz $dz @{} $limitFrazy $true }
@@ -264,6 +268,23 @@ def czytelny_powod(status, substatus):
     return "nieznany"
 
 
+def logowanie(z):
+    """4625/4771 -> (konto, adres, typ, powod). Puste konto = '', brak adresu = '-'."""
+    x = z.get("x") or {}
+    konto = x.get("TargetUserName") or ""
+    adres = next((str(x[k]) for k in ("IpAddress", "WorkstationName") if x.get(k) not in (None, "", "-")), "-")
+    if z.get("id") == 4771:
+        try:
+            kod = int(str(x.get("Status")), 16)
+        except ValueError:
+            kod = None
+        typ, powod = "Kerberos", KERBEROS.get(kod, "kod %s" % x.get("Status"))
+    else:
+        typ = TYPY.get(x.get("LogonType"), "typ %s" % (x.get("LogonType") or "?"))
+        powod = czytelny_powod(x.get("Status"), x.get("SubStatus"))
+    return "" if konto == "-" else konto, adres.removeprefix("::ffff:"), typ, powod
+
+
 def regula(z):
     """Zdarzenie -> (ocena, kategoria, co sie stalo, co sprawdzic)."""
     dostawca, nr, poziom = (z.get("p") or "").lower(), z.get("id"), z.get("lv") or 4
@@ -285,10 +306,9 @@ def szczegoly(z):
     x, nr, p = z.get("x") or {}, z.get("id"), (z.get("p") or "").lower()
     g = lambda *n: next((str(x[k]) for k in n if x.get(k) not in (None, "", "-")), "?")
     if p == SEC:
-        if nr == 4625:
-            return "konto %s z %s, %s, %s" % (g("TargetUserName"), g("IpAddress", "WorkstationName"),
-                                             TYPY.get(x.get("LogonType"), "typ " + g("LogonType")),
-                                             czytelny_powod(x.get("Status"), x.get("SubStatus")))
+        if nr in (4625, 4771):
+            konto, adres, typ, powod = logowanie(z)
+            return "konto %s z %s, %s, %s" % (konto or "?", adres if adres != "-" else "?", typ, powod)
         if nr == 4740:  # w 4740 TargetDomainName to komputer, z ktorego przyszly proby
             return "konto %s, źródło: %s" % (g("TargetUserName"), g("TargetDomainName"))
         if nr in (4720, 4723, 4724, 4726):
@@ -356,13 +376,10 @@ def analizuj(f, prog=PROG_PROB, minuty=PROG_MINUT, fraza=""):
         ocena, kat, co, spr = regula(z)
         t = datetime.datetime.fromisoformat(z["t"])
         if (z.get("p") or "").lower() == SEC:
-            if z.get("id") == 4625:
-                konto = x.get("TargetUserName") or ""
-                konto = "" if konto == "-" else konto
-                adres = next((x[k] for k in ("IpAddress", "WorkstationName") if x.get(k) not in (None, "", "-")), "-")
+            if z.get("id") in (4625, 4771):
+                konto, adres, typ, powod = logowanie(z)
                 proby.append((t, konto, adres))
-                klucz = (konto or "?", adres, TYPY.get(x.get("LogonType"), x.get("LogonType") or "?"),
-                         czytelny_powod(x.get("Status"), x.get("SubStatus")))
+                klucz = (konto or "?", adres, typ, powod)
                 n, od, do = logowania.get(klucz, (0, t, t))
                 logowania[klucz] = (n + 1, min(od, t), max(do, t))
             elif z.get("id") in (4728, 4732, 4756) and ADMIN_SID.match(x.get("TargetSid") or ""):
@@ -459,7 +476,7 @@ def zapisz_xlsx(wynik, info, sciezka):
         pods.append(["", "Szukana fraza", info["fraza"]])
     for o in RANGA:
         pods.append([o, "Grupy zdarzeń: " + o, sum(1 for g in gr if g["ocena"] == o)])
-    pods.append(["", "Nieudane logowania (4625)", sum(w[4] for w in wynik["logowania"])])
+    pods.append(["", "Nieudane logowania (4625, 4771)", sum(w[4] for w in wynik["logowania"])])
     pods.append([K if wynik["serie"] else "", "Serie prób logowania", len(wynik["serie"])])
     pods += [[W, "Dziennik %s nieodczytany" % d, t] for d, t in wynik["bledy"].items()]
     pods += [[W, "Wynik niepełny", t] for t in wynik["obciete"]]
@@ -708,7 +725,7 @@ def gui():
             if min(dni, prog, minuty) < 1 or dni > 3650:
                 raise ValueError
         except ValueError:
-            log("Dni, próby i minuty muszą być liczbami większymi od zera.")
+            log("Dni: od 1 do 3650; próby i minuty: liczby większe od zera.")
             return
         arg = dict(dni=dni, prog=prog, minuty=minuty, fraza=v_fraza.get(), tylko_krytyczne=v_kryt.get(),
                    z_html=v_html.get())
@@ -778,6 +795,12 @@ def selftest():
     ]
     fakty = {"komputer": "UG-PC-001", "admin": True, "zdarzenia": ev, "bledy": {}, "obciete": []}
     w = analizuj(fakty)
+    # 4771 (Kerberos na DC): liczy sie jak nieudane logowanie, adres bez ::ffff:
+    kr = [zd("Security", sa, 4771, 0, i, TargetUserName="jan", IpAddress="::ffff:10.0.0.7", Status="0x18")
+          for i in range(5)]
+    wk = analizuj(dict(fakty, zdarzenia=kr))
+    assert wk["logowania"][0][:5] == ["jan", "10.0.0.7", "Kerberos", "błędne hasło", 5], wk["logowania"]
+    assert wk["serie"] and "konto jan z 10.0.0.7, Kerberos" in szczegoly(kr[0])
     g = {(x["zrodlo"], x["id"], x["ocena"]): x for x in w["grupy"]}
     assert g[("disk", 7, K)]["liczba"] == 2 and g[("disk", 7, K)]["przyklad"].endswith("nowszy")
     assert g[("disk", 7, K)]["pierwsze"] < g[("disk", 7, K)]["ostatnie"]

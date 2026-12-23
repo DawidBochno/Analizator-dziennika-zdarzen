@@ -26,7 +26,7 @@ administrator**.
 
 | Obszar | Zdarzenia |
 |--------|-----------|
-| Logowania (dziennik Zabezpieczeń) | 4625 nieudane logowanie (konto, adres IP lub stacja, typ logowania, powód po polsku), **serie prób** (zgadywanie hasła), 4740 blokada konta |
+| Logowania (dziennik Zabezpieczeń) | 4625 i 4771 (Kerberos na kontrolerze domeny) nieudane logowanie (konto, adres IP lub stacja, typ logowania, powód po polsku), **serie prób** (zgadywanie hasła), 4740 blokada konta |
 | Konta i grupy | 4720/4726 utworzenie i usunięcie konta, 4723/4724 zmiana i reset hasła, 4728/4732/4756 dodanie do grupy (grupy administratorów: KRYTYCZNE) |
 | Ślady włamania | 1102/104 wyczyszczenie dziennika, 7045/4697 nowa usługa, 4698 nowe zadanie harmonogramu |
 | Dyski i system | disk 7/11/15/51/153, NTFS 55/98/137, stornvme/storahci, volmgr, Kernel-Power 41, EventLog 6008, BugCheck 1001, WHEA, 2013 (mało miejsca) |
